@@ -99,6 +99,22 @@ type-checks test files: a test that does not compile breaks the build.
 - `next.config.ts` keeps `agentRules: false`: this file, not `next dev`, says how
   to work here.
 
+## Legal pages
+`/legal` (the legal notice that French law asks of a professional site), `/privacy`
+(what the site keeps about its visitors, and their rights) and, on a site with
+accounts, `/terms` (the terms of use) are linked at the foot of every page by
+`components/site-footer.tsx`. They read the site's name, its publisher, its host and
+the date of the pages in `lib/site.ts`, which kickoff wrote from the owner's record of
+the publisher; `lib/legal.ts` builds their sentences.
+
+- A change to what the site keeps about its visitors, or to the services that process
+  it, updates `/privacy` and the date in `lib/site.ts` in the same pull request.
+- A change to the rules of the service (payment, what members publish, …) updates
+  `/terms` the same way. When the issue does not give the rule, block the card
+  (`needs_input`): the terms are the owner's commitment.
+- The publisher's identity and the host in `lib/site.ts` are the owner's: they change
+  only through an issue that gives the new values.
+
 ## Verifying a change
 - The home page shows the title and leads to the account pages.
 - `npm test` covers the logic of every feature: valid input, edge cases, invalid
