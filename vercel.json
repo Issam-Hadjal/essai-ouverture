@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "node scripts/migration-guard.mjs && next build && npm run db:migrate",
+  "regions": ["fra1"],
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "dev": true,
+      "production": true
+    }
+  },
+  "crons": [{ "path": "/api/cron/purge", "schedule": "17 3 * * *" }]
+}

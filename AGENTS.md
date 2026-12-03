@@ -17,6 +17,10 @@ done.
   strict mode, Tailwind CSS 4, ESLint with `eslint-config-next`, Vitest with
   React Testing Library and jsdom, Playwright with axe for end-to-end and
   accessibility tests.
+- Storage: Postgres on Neon through Drizzle ORM 0.45 and `pg`; PGlite in the tests:
+  see Storage.
+- Accounts: Better Auth 1.7, email and password, Google and Microsoft, with emails
+  sent by Resend: see Accounts.
 - Fonts come from the `geist` package and ship with the page. Never
   `next/font/google`: it fetches from Google at build time.
 - Next.js has changed since your training data. When `node_modules/` is
@@ -99,6 +103,106 @@ type-checks test files: a test that does not compile breaks the build.
 - `next.config.ts` keeps `agentRules: false`: this file, not `next dev`, says how
   to work here.
 
+## Storage
+Postgres, hosted by Neon and connected through Vercel, with Drizzle ORM 0.45 and the
+`pg` driver. Production has its database; the `dev` preview has its own copy, made
+from production the first time `dev` deploys, real data included. Tests never reach
+Neon: they run on PGlite, a real Postgres inside the test process.
+
+- The schema is `lib/schema.ts`: one exported `pgTable` per table, with its columns,
+  keys and indexes (`id: integer().primaryKey().generatedAlwaysAsIdentity()`).
+  `lib/db.ts` gives the client, `db()`, created at the first query, and its type,
+  `Database`.
+- Queries live in `lib/<feature>/`, beside its pure functions, in functions that
+  take the database as their first parameter: `export async function addNote(base: Database, text: string)`.
+  Routes, Server Actions and Route Handlers pass `db()`; tests pass `await testDb()`.
+  Several writes that must succeed or fail together go in one
+  `base.transaction(async (tx) => …)`.
+- Every page that reads the database renders on request: the component that queries
+  calls `await connection()` (from `next/server`) first, inside a `<Suspense>`. The
+  build never queries the database; Cache Components prerenders the rest.
+- Writes happen on the server only, in Server Actions or Route Handlers, never from
+  the browser.
+- A schema change comes with its migration: run `npm run db:generate`, offline, and
+  commit the SQL and the snapshot it writes in `drizzle/` with the change.
+  `lib/migrations.test.ts` fails when the schema has changed without its migration. A
+  migration already on `main` is never edited or removed: a further change is a
+  further migration.
+- Migrations are applied by the Vercel build only (`vercel.json`: the guard, `next
+  build`, then `npm run db:migrate`): on the `dev` copy when `dev` deploys, on
+  production when the owner advances `production`. Never run `drizzle-kit push`,
+  `drizzle-kit migrate`, `npm run db:migrate`, or anything else that writes to a real
+  database.
+- Every migration works with the version already online, which keeps serving while
+  production builds and migrates: add before you use, stop using before you remove.
+  Removing or renaming a table or a column, changing a type, or making a column
+  required without a default takes two deliveries: first the code that no longer
+  needs the old shape, then the migration. Announce it in the issue and in the risks
+  of the pull request.
+- Deleting or transforming data that people already have is the owner's decision:
+  an issue that asks for it says so explicitly, or you stop and ask.
+- Tests: `testDb()` from `@/lib/test-db` gives a fresh PGlite database with every
+  migration applied; a test file that uses it starts with
+  `// @vitest-environment node`. The end-to-end tests run on a fresh PGlite database
+  too, served by `scripts/e2e-server.mjs`: tests run in parallel and share it, so
+  each one writes data of its own (a random mark in its texts) and never counts rows
+  it did not write.
+- The database address reaches the code only through `process.env.DATABASE_URL`
+  (the application) and `DATABASE_URL_UNPOOLED` (the migrations), set by Vercel. No
+  address, password or key in the repository, a test or a `.env` file.
+- `vercel.json`, `drizzle.config.ts`, `lib/db.ts`, `lib/test-db.ts` and `scripts/`
+  are the project's database setup: a change to them is the owner's decision.
+
+## Accounts
+Members sign up with an email address and a password, verify the address through an
+email before their first sign-in, and reset a forgotten password through an email.
+They can also continue with Google or Microsoft, when the project has their keys.
+Better Auth 1.7 runs inside the application, on the project's database; Resend sends
+the emails. The interface and the emails address the member with "vous".
+
+- `lib/auth.ts` is the setup: `createAuth()`, and `auth()`, the application's instance.
+  Its routes live under `/api/auth` (`app/api/auth/[...all]/route.ts`). The forms call
+  them from the browser through `authClient` (`lib/auth-client.ts`), where the rate
+  limit applies. Calls made on the server with `auth().api` are not rate limited:
+  never use them for sign-in, sign-up or the password forms.
+- Google and Microsoft are offered only where the project has their keys in Vercel:
+  `providersFromEnv()` (`lib/auth-providers.ts`) names them, and the sign-in and
+  sign-up pages show only their buttons (`components/social-sign-in.tsx`). Two return
+  addresses are registered with them, production's and the `dev` preview's branch
+  address: their answer comes back where the sign-in started, to its own database. A
+  sign-in started from any other address is refused by the provider.
+- A sign-in by Google or Microsoft creates an account only for an address the provider
+  vouches for (Google's verified email, Microsoft's `xms_edov` claim), and joins an
+  existing account only if that account's address is verified too (`refusesSignUp`
+  and `accountLinking` in `lib/auth.ts`). Failures come back to the sign-in page with
+  `?error=`, said in French by `oauthErrorMessage` (`lib/auth-ui.ts`).
+- A password is typed in a `PasswordInput` (`components/password-input.tsx`), whose
+  eye shows it and hides it again when the form is sent. A form that sets a password
+  asks for it twice, and compares the two before sending anything.
+- A page reads the signed-in member with `currentUser(back)` from `@/lib/current-user`,
+  inside a `<Suspense>`: without a valid session, the visitor goes to the sign-in page,
+  then back to `back`. A Server Action calls it too before it reads or writes a
+  member's data. A new reserved path is also listed in the `matcher` of `proxy.ts`,
+  which sends visitors without a session cookie to the sign-in page early.
+- A feature's data that belongs to a member has a `userId` column referencing
+  `user.id` with `onDelete: "cascade"`, and every query filters by the id that
+  `currentUser` returns, never by an id that comes from the browser. `/privacy` names
+  what it keeps (Legal pages).
+- The tables of Better Auth (`user`, `session`, `account`, `verification`,
+  `rate_limit`, in `lib/schema.ts`) are written by Better Auth, and by the nightly
+  purge alone besides: `lib/purge.ts`, which Vercel calls through
+  `app/api/cron/purge/route.ts` (`crons` in `vercel.json`, with `CRON_SECRET`), erases
+  the counters unused for a day, the expired sessions and the expired links. A
+  feature never inserts, updates or deletes their rows.
+- Emails go through `mailer()` (`lib/email.ts`); the texts of the account emails are in
+  `lib/auth-emails.ts`, signed with the site's name (`lib/site.ts`). Tests never send:
+  the unit tests give `createAuth` a mailer that keeps the emails in memory
+  (`lib/auth.test.ts`), and the end-to-end tests read them as files (`e2e/mail.ts`),
+  with a new address per test.
+- `lib/auth.ts`, `lib/auth-providers.ts`, `lib/current-user.ts`, `lib/email.ts`,
+  `lib/purge.ts`, `proxy.ts` and the routes under `/api/auth` and `/api/cron` are the
+  project's account setup: a change to them is the owner's decision.
+
 ## Legal pages
 `/legal` (the legal notice that French law asks of a professional site), `/privacy`
 (what the site keeps about its visitors, and their rights) and, on a site with
@@ -117,6 +221,11 @@ the publisher; `lib/legal.ts` builds their sentences.
 
 ## Verifying a change
 - The home page shows the title and leads to the account pages.
+- What a page saves is still there after a reload, on the `dev` preview and its copy
+  of the database.
+- Signing up, verifying the address through the email, signing in and resetting the
+  password still work on the `dev` preview, and so does continuing with Google and
+  Microsoft when the project has their keys.
 - `npm test` covers the logic of every feature: valid input, edge cases, invalid
   input.
 - `npm run test:e2e` renders every page in a real browser and checks its
@@ -129,12 +238,30 @@ the publisher; `lib/legal.ts` builds their sentences.
 - `package-lock.json` is written by npm only.
 
 ## Environment variables
-None: the project reads no environment variable, and the build and the tests
-need none. Adding one is a change of its own: its value would live in the
-Vercel project, never in the repository, and `.env.example` would list its name
-with an empty value.
+`DATABASE_URL` (the application, through Neon's connection pooler) and
+`DATABASE_URL_UNPOOLED` (the migrations, at build time), among the variables of the
+Neon integration: Vercel sets them for production and for the `dev` preview, each
+pointing to its own database. Never in the repository, a `.env` file or a test: the
+tests run on PGlite and need none.
+
+`BETTER_AUTH_SECRET` signs the sessions, `CRON_SECRET` authorizes Vercel's nightly call
+to the purge of the accounts, and `RESEND_API_KEY` lets Resend send the emails: kickoff
+set them in Vercel, for production and the previews, and nobody reads them back. The
+tests use fixed test values instead (`lib/auth.test.ts`, `playwright.config.ts`).
+`MAIL_FROM` replaces Resend's test sender once a domain of the owner is verified in
+Resend. `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_ID` and
+`MICROSOFT_CLIENT_SECRET` are the keys of the project's registrations with Google and
+Microsoft, set the same way; the Microsoft secret expires (24 months at most), and the
+owner renews it before its date. Adding another variable is a change of its own: its
+value would live in the Vercel project, and `.env.example` would list its name with
+an empty value.
 
 ## Deployment
-Vercel. The branch `production` is the production deployment; every other
-branch and every pull request gets a preview deployment. `production` moves only
-when the owner merges `main` into it.
+Vercel, in Frankfurt (`fra1`), next to the database. The branch `production` is the
+production deployment; only `dev` gets a preview deployment, with its own copy of
+the database. `vercel.json` (`git.deploymentEnabled`) deploys no other branch, and
+`scripts/migration-guard.mjs` stops any other build before it migrates: feature
+branches are checked by the CI. `production` moves only when the owner merges `main`
+into it.
+Every night, Vercel calls the purge of the accounts on production (`crons` in
+`vercel.json`, `app/api/cron/purge/route.ts`).
