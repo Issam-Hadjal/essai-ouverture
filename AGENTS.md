@@ -1,8 +1,11 @@
-# <Project name>
+# Essai d’ouverture
 
 ## Purpose
-<Two or three sentences, written when the project opens: what it does, for whom,
-and what a finished change looks like.>
+A throwaway project to try kickoff's complete opening of a project with accounts:
+the legal pages, then the accounts kit (sign-up by email with address
+verification, sign-in with Google and Microsoft, a forgotten password, the account
+page), the Neon database and the nightly purge. It is deleted once the trial is
+done.
 
 ## Stack
 - Runtime: Node.js 26, the version of the CI and of Vercel, pinned in `.nvmrc`
@@ -97,8 +100,7 @@ type-checks test files: a test that does not compile breaks the build.
   to work here.
 
 ## Verifying a change
-<Written when the project opens: which pages must render and what they must
-show; which flows to try.>
+- The home page shows the title and leads to the account pages.
 - `npm test` covers the logic of every feature: valid input, edge cases, invalid
   input.
 - `npm run test:e2e` renders every page in a real browser and checks its
